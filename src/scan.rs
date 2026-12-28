@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::windows::{
@@ -50,6 +50,7 @@ pub struct Index {
     pub children: HashMap<usize, std::ops::Range<usize>>,
     pub files: Vec<usize>,
     pub caches: Vec<usize>,
+    pub guarded_folders: HashSet<usize>,
     pub sequences: Vec<Sequence>,
     pub skipped: usize,
     pub notes: Vec<String>,
@@ -149,10 +150,12 @@ impl Index {
                 Err(e) if id == 0 => return Err(e),
                 Err(e) => {
                     index.skip(&path, &e.to_string());
+                    index.guarded_folders.insert(id);
                     continue;
                 }
             };
             let start = index.rows.len();
+            let skipped = index.skipped;
             for item in dir {
                 if tick.elapsed().as_millis() >= 100 {
                     if !progress(index.files.len() as u64, total, &path) {
@@ -217,11 +220,25 @@ impl Index {
             let cargo = has("Cargo.toml", false);
             let node = has("package.json", false);
             let unity = has("Assets", true) && has("ProjectSettings", true);
-            for r in &mut index.rows[start..] {
+            if index.skipped != skipped || unreal || cargo || node || unity {
+                index.guarded_folders.insert(id);
+            }
+            for (offset, r) in index.rows[start..].iter_mut().enumerate() {
+                let name = r.name();
+                if [".git", ".hg", ".svn"]
+                    .iter()
+                    .any(|marker| name.eq_ignore_ascii_case(marker))
+                {
+                    index.guarded_folders.insert(id);
+                }
                 if !r.dir {
                     continue;
                 }
-                r.label = match r.name().to_ascii_lowercase().as_str() {
+                r.label = match name.to_ascii_lowercase().as_str() {
+                    "assets" | "projectsettings" if unity => {
+                        index.guarded_folders.insert(start + offset);
+                        None
+                    }
                     "intermediate" if unreal => Some("UE 编译中间文件"),
                     "deriveddatacache" if unreal => Some("UE 派生数据"),
                     "target" if cargo => Some("Rust 构建产物"),
@@ -235,6 +252,10 @@ impl Index {
         for i in (1..index.rows.len()).rev() {
             let r = &index.rows[i];
             let (p, size, count) = (r.parent, r.size, r.count);
+            // A protected project or a skipped entry also blocks deletion of its ancestors.
+            if r.dir && index.guarded_folders.contains(&i) {
+                index.guarded_folders.insert(p);
+            }
             index.rows[p].size += size;
             index.rows[p].count += count;
         }

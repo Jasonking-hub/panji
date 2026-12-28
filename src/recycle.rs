@@ -184,6 +184,19 @@ mod tests {
         batch.restore()?;
         assert_eq!(fs::read(&file).unwrap(), b"file");
         assert_eq!(fs::read(folder.join("内容.txt")).unwrap(), b"folder");
+
+        let ordinary = dir.join("普通目录");
+        fs::create_dir(&ordinary).unwrap();
+        fs::write(ordinary.join("内容.txt"), b"ordinary").unwrap();
+        let idx = crate::scan::Index::scan(dir.clone(), |_, _, _| true).unwrap();
+        let id = idx.rows.iter().position(|r| r.path == ordinary).unwrap();
+        let single = idx.folder_plan(id, None).unwrap();
+        single.verify(&idx).unwrap();
+        let batch = send(single.targets.iter().map(|&i| idx.rows[i].path.as_path()))?;
+        assert!(!ordinary.exists());
+        assert!(file.exists() && folder.exists() && marker.exists());
+        batch.restore()?;
+        assert_eq!(fs::read(ordinary.join("内容.txt")).unwrap(), b"ordinary");
         Ok(())
     }
 }

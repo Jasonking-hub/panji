@@ -1,4 +1,4 @@
-Panji v1.1.0 | Third-party notices | Windows x64
+Panji v1.2.0 | Third-party notices | Windows x64
 =================================================================
 
 Target: x86_64-pc-windows-msvc

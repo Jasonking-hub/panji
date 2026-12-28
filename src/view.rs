@@ -56,7 +56,7 @@ impl Index {
             let r = &self.rows[i];
             json!({"id":i, "name":r.name(), "path":r.path.to_string_lossy(), "dir":r.dir,
                 "size":r.size, "count":r.count, "label":r.label, "before":prev.get(&r.path),
-                "selectable":self.selectable(i)})
+                "selectable":self.selectable(i),"folderDeletable":self.folder_deletable(i)})
         };
         let search = q.search.trim().to_lowercase();
         let found = |i: usize| {
@@ -199,6 +199,9 @@ mod tests {
             page: 0,
         };
         let tree = now.page(&q, &prev, None);
+        assert_eq!(tree["rows"][0]["folderDeletable"], true);
+        assert_eq!(tree["rows"][0]["selectable"], false);
+        assert_eq!(tree["crumbs"][0]["folderDeletable"], false);
         assert_eq!(tree["rows"][0]["before"], 5151);
         assert_eq!(tree["size"], 5154);
         q.mode = Mode::Files;

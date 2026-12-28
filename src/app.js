@@ -2,6 +2,11 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
 const icons = {
+  settings:"M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+  monitor:"M3 4h18v13H3zM8 21h8M12 17v4",
+  sun:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
+  moon:"M20 15A9 9 0 0 1 9 3a9.2 9.2 0 1 0 11 12z",
+  download:"M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   close:"M6 6l12 12M6 18L18 6", undo:"M9 5L3 11l6 6M3 11h12a6 6 0 0 1 6 6v2",
   list:"M10 6h11M10 12h11M10 18h11M3 5l2 2 2-3M3 12h3M3 18h3",
   trash:"M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
@@ -64,6 +69,7 @@ function copy(text) {
   area.remove();
 }
 function request() {
+  closeMenu();
   clearTimeout(filterTimer);
   $("#tip").hidden=true;
   send("page",{serial:++serial,mode,id,page,min:minBytes(),search:$("#search").value});
@@ -85,6 +91,8 @@ function go(next,folder=0) {
 function receive(kind,d) {
   const modal=$("#progress");
   switch(kind) {
+    case "update": return updateStatus(d);
+    case "preferenceError": $("#themeError").textContent=d;return;
     case "preview": return showPreview(d);
     case "completed": return outcome(d);
     case "recent":
@@ -93,6 +101,7 @@ function receive(kind,d) {
       $("#recent").innerHTML=d.map((p,i)=>`<button data-recent="${i}" title="${esc(p)}">${icon("clock",15)}<span>${esc(p.split("\\").filter(Boolean).pop()||p)}</span></button>`).join("");
       break;
     case "busy":
+      closeMenu();
       checking=!!d.check;
       $("#job").textContent=d.job||(checking?"正在逐个比对文件内容":"正在统计文件大小");
       $("#jobPath").textContent=d.job?"请等待 Windows 完成操作。":d.path||"筛选大小相同的文件…";
@@ -208,7 +217,7 @@ function row(r,i) {
   const middle=tree?`<span>${r.dir?num(r.count):"—"}</span><span class="percent"><span class="bar"><i style="width:${percent}%"></i></span><em>${percent>0&&percent<.1?"&lt;0.1":percent.toFixed(1)}%</em></span>`:cache?`<span>${r.label??num(r.count)}</span>`:"";
   const box=r.selectable?`<input type="checkbox" data-choice="${keyOf(r)}" ${selected.has(keyOf(r))?"checked":""} aria-label="勾选 ${esc(r.name)}" title="加入清理清单">`:"";
   const keep=mode==="dups"?'<button class="keep" data-cmd="keep" title="仅勾选本组其他可清理文件">保留此份</button>':"";
-  return `<div class="row item ${tree?"":cache?"wide":"file"}" data-id="${r.id}" style="--color:${color}">
+  return `<div class="row item ${tree?"":cache?"wide":"file"}" data-id="${r.id}" data-key="${keyOf(r)}" style="--color:${color}">
     <div class="first">${box}<button class="entry" title="${esc(r.path)}">${icon(r.dir?"folder":"file",18)}<div><span class="name">${esc(r.name)}</span>${sub}</div></button>${keep}</div>
     ${middle}<span class="size" title="${num(r.size)} 字节">${fmt(r.size)}${r.size!==r.before&&r.before!=null?"<br>"+diff(r.size,r.before):""}</span>
     <span class="actions"><button class="icon" title="复制完整路径" data-cmd="copy">${icon("copy",15)}</button>
@@ -245,8 +254,9 @@ function drawMap() {
   map.innerHTML=html;
 }
 new ResizeObserver(drawMap).observe($("#map"));
-function record(i) {
-  return listing.rows?.flat().find(r=>r.id===i);
+function record(item) {
+  const {id,key}=item.dataset;
+  return listing.rows?.flat().find(r=>key?keyOf(r)===key:r.id===+id);
 }
 function cancel() {
   if (control("cancel").hidden) return;
@@ -264,12 +274,17 @@ document.addEventListener("click",event=>{
   }
   const {cmd,dir,recent:idx,mode:next}=target.dataset;
   const item=target.closest("[data-id]");
-  const r=item?record(+item.dataset.id):null;
+  const r=item?record(item):null;
   if (next) return go(next);
   if (dir!=null) return go("tree",+dir);
   if (idx!=null) return send("scan",{path:recent[idx]});
   if (!cmd && r) return r.dir?go("tree",r.id):send("reveal",{id:r.id});
   switch(cmd) {
+    case "settings": return $("#settings").showModal();
+    case "dismiss": return $("#settings").close();
+    case "later": $("#updateBanner").hidden=true;return;
+    case "updates": return send("updates");
+    case "install": return send("install");
     case "unselect": selected.clear();return syncSelection();
     case "basket": case "edit": return editList();
     case "quick": editList();return prepare();
@@ -351,7 +366,7 @@ document.addEventListener("keydown",e=>{
     e.preventDefault();
     if (stats&&!$("dialog[open]")) send("scan",{path:stats.path});
   }
-  if ($("dialog[open]")) return;
+  if ($("dialog[open]")||!menu.hidden) return;
   if (e.ctrlKey && key==="o") {e.preventDefault();send("pick");}
   if (e.ctrlKey && key==="f") {e.preventDefault();$("#search").focus();$("#search").select();}
   if (key==="backspace" && e.target.tagName!=="INPUT" && mode==="tree" && id) {
@@ -362,7 +377,7 @@ document.addEventListener("keydown",e=>{
 const selected=new Map();
 const keyOf=r=>r.sequence==null?"i"+r.id:"s"+r.sequence;
 const control=cmd=>$('[data-cmd="'+cmd+'"]');
-let preview=null;
+let preview=null, singlePreview=false;
 function syncSelection() {
   const total=[...selected.values()].reduce((sum,r)=>sum+r.size,0);
   $("#badge").textContent=selected.size;
@@ -371,11 +386,12 @@ function syncSelection() {
   document.querySelectorAll("[data-choice]").forEach(box=>box.checked=selected.has(box.dataset.choice));
 }
 function editList() {
+  singlePreview=false;
   const empty=selected.size===0;
   preview=null;
   send("discard");
   $("#reviewTitle").textContent=`清理清单 · ${selected.size} 项`;
-  $("#reviewInfo").textContent=empty?"先在列表左侧勾选文件、缓存或连续图片。普通文件夹和系统目录不可整目录清理。":"核对时会展开连续图片，并合并重复选择。清单只保留到下一次扫描。";
+  $("#reviewInfo").textContent=empty?"先在列表左侧勾选文件、缓存或连续图片。普通文件夹可右键单独删除。":"核对时会展开连续图片，并合并重复选择。清单只保留到下一次扫描。";
   $("#reviewRows").innerHTML=empty?`<div class="empty"><button class="soft" data-cmd="findCache">查看工程缓存</button><button class="soft" data-cmd="findFiles">查看大文件</button></div>`:
     [...selected].map(([key,r])=>`<div class="reviewItem"><div><small>${esc(r.name)}${r.dir?" · "+num(r.count)+" 个文件":""}</small>${esc(r.path)}</div>
     <strong>${fmt(r.size)}</strong><button class="icon" data-remove="${key}" title="从清单移除">${icon("close")}</button></div>`).join("");
@@ -383,19 +399,20 @@ function editList() {
   control("prepare").hidden=empty;
   if (!$("#review").open) $("#review").showModal();
 }
-function prepare() {
-  if (!selected.size) return;
-  const picks=[...selected.values()].map(r=>({id:r.sequence??r.id,frames:r.sequence!=null}));
+function prepare(items=[...selected.values()]) {
+  if (!items.length) return;
+  const picks=items.map(r=>({id:r.sequence??r.id,frames:r.sequence!=null}));
   send("preview",{picks});
 }
 function showPreview(data) {
   preview=data;
-  $("#reviewTitle").textContent="确认清理范围";
+  $("#reviewTitle").textContent=singlePreview?"确认删除":"确认清理范围";
   $("#reviewInfo").textContent=`${num(data.rows.length)} 个回收项目 · 含 ${num(data.count)} 个文件 · ${fmt(data.bytes)}（逻辑大小）`;
   $("#reviewRows").innerHTML=data.rows.map(r=>`<div class="reviewItem"><div>${r.label?`<small>${esc(r.label)} · 整个目录 · ${num(r.count)} 个文件</small>`:""}${esc(r.path)}</div><strong>${fmt(r.size)}</strong></div>`).join("");
   $("#reviewRows").scrollTop=0;
   $("#reviewError").hidden=control("prepare").hidden=true;
-  $("#confirmation").hidden=control("commit").hidden=control("edit").hidden=control("listCopy").hidden=false;
+  $("#confirmation").hidden=control("commit").hidden=control("listCopy").hidden=false;
+  control("edit").hidden=singlePreview;
   $("#checked").checked=false;
   control("commit").disabled=true;
   if (!$("#review").open) $("#review").showModal();
@@ -424,4 +441,93 @@ $("#rows").addEventListener("change",e=>{
   else selected.delete(keyOf(r));
   syncSelection();
 });
+const menu=$("#context");
+let contextItem;
+function closeMenu() {
+  menu.hidden=true;
+  contextItem=null;
+}
+document.addEventListener("contextmenu",e=>{
+  closeMenu();
+  if (e.target.matches("input:not([type=checkbox]):not([type=radio])")) return;
+  e.preventDefault();
+  const item=e.target.closest("[data-id]");
+  if (!item || $("dialog[open]")) return;
+  const r=record(item);
+  if (!r) return;
+  contextItem=r;
+  $("#tip").hidden=true;
+  $("#contextName").textContent=r.name;
+  $('[data-menu=enter]').hidden=!r.dir;
+  $('[data-menu=select]').hidden=!r.selectable;
+  $('[data-menu=select] span').textContent=selected.has(keyOf(r))?"移出清理清单":"加入清理清单";
+  const remove=$('[data-menu=delete]');
+  remove.disabled=!r.selectable&&!r.folderDeletable;
+  remove.querySelector("span").textContent=remove.disabled?"受保护，无法删除":r.sequence!=null?"删除这组图片…":"删除…";
+  menu.hidden=false;
+  menu.style.left=Math.max(6,Math.min(e.clientX,innerWidth-menu.offsetWidth-6))+"px";
+  menu.style.top=Math.max(6,Math.min(e.clientY,innerHeight-menu.offsetHeight-6))+"px";
+  menu.querySelector("button:not([hidden])").focus({preventScroll:true});
+});
+menu.onclick=e=>{
+  const button=e.target.closest("[data-menu]"), r=contextItem;
+  if (!button || button.disabled || !r) return;
+  closeMenu();
+  switch(button.dataset.menu) {
+    case "enter": return go("tree",r.id);
+    case "reveal": return send("reveal",{id:r.id});
+    case "copy": return copy(r.path);
+    case "select":
+      if (selected.has(keyOf(r))) selected.delete(keyOf(r));
+      else selected.set(keyOf(r),r);
+      return syncSelection();
+    case "delete":
+      singlePreview=true;
+      preview=null;
+      if (r.folderDeletable) return send("folder",{id:r.id});
+      return prepare([r]);
+  }
+};
+menu.onkeydown=e=>{
+  if (["Escape","Tab"].includes(e.key)) return closeMenu();
+  if (!["ArrowDown","ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const buttons=[...menu.querySelectorAll("button:not([hidden]):enabled")];
+  buttons[(buttons.indexOf(e.target)+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length].focus();
+};
+document.addEventListener("pointerdown",e=>{if (!menu.contains(e.target)) closeMenu();});
+document.addEventListener("scroll",closeMenu,true);
+window.addEventListener("blur",closeMenu);
+window.addEventListener("resize",closeMenu);
+
+for (const radio of document.querySelectorAll("[name=theme]")) {
+  radio.checked=radio.value===document.documentElement.dataset.preference;
+  radio.onchange=()=>{
+    $("#themeError").textContent="";
+    applyTheme(radio.value);
+    send("theme",{theme:radio.value});
+  };
+}
+let notifiedVersion;
+function updateStatus({state,version,size,error}) {
+  const checking=state==="checking", installing=state==="installing", available=state==="available";
+  const info=$("#updateInfo");
+  info.textContent=error || (available?`发现新版本 v${version} · ${fmt(size)}`:
+    checking?"正在检查更新…":installing?"正在下载并校验，完成后自动重启…":"已是最新版本");
+  info.classList.toggle("error",!!error);
+  control("updates").disabled=checking||installing;
+  control("install").hidden=$("#restartNote").hidden=!available;
+  control("dismiss").disabled=installing;
+  $("#settings").oncancel=e=>{if(installing)e.preventDefault();};
+  if (checking || installing) return;
+  $("#updateBadge").hidden=!available;
+  if (!available) $("#updateBanner").hidden=true;
+  else if (version!==notifiedVersion) {
+    $("#newVersion").textContent="盘迹 v"+version+" 可用";
+    $("#updateBanner").hidden=false;
+    notifiedVersion=version;
+  }
+}
 send("ready");
+setTimeout(()=>send("updates"),1500);
+setInterval(()=>send("updates"),6*60*60*1000);

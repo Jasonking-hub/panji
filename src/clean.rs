@@ -60,6 +60,33 @@ fn protected(path: &Path) -> bool {
     false
 }
 
+fn profile_root(path: &Path) -> bool {
+    if ["USERPROFILE", "PUBLIC", "LOCALAPPDATA", "APPDATA"]
+        .iter()
+        .any(|key| {
+            std::env::var_os(key).is_some_and(|value| path.as_os_str().eq_ignore_ascii_case(&value))
+        })
+    {
+        return true;
+    }
+    let mut dirs = path.iter().skip(2);
+    if !dirs
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Users"))
+    {
+        return false;
+    }
+    let Some(dir) = dirs.nth(1) else { return true };
+    match dir.to_string_lossy().to_ascii_lowercase().as_str() {
+        "appdata" => dirs.nth(1).is_none(),
+        "desktop" | "documents" | "downloads" | "music" | "pictures" | "videos" | "onedrive"
+        | "favorites" | "saved games" | "links" | "contacts" | "searches" | "3d objects" => {
+            dirs.next().is_none()
+        }
+        _ => false,
+    }
+}
+
 pub fn real_parents(path: &Path) -> bool {
     path.ancestors().skip(1).all(|p| {
         p.symlink_metadata()
@@ -68,6 +95,26 @@ pub fn real_parents(path: &Path) -> bool {
 }
 
 impl Index {
+    pub fn folder_deletable(&self, id: usize) -> bool {
+        self.rows.get(id).is_some_and(|r| {
+            id != 0
+                && r.dir
+                && r.label.is_none()
+                && !self.guarded_folders.contains(&id)
+                && !protected(&r.path)
+                && !profile_root(&r.path)
+        })
+    }
+
+    pub fn folder_plan(&self, id: usize, duplicates: Option<&Matches>) -> io::Result<Plan> {
+        if !self.folder_deletable(id) {
+            return Err(io::Error::other(
+                "该目录受保护、包含工程标记或未能完整扫描。",
+            ));
+        }
+        self.plan_for_ids(HashSet::from([id]), duplicates)
+    }
+
     pub fn selectable(&self, id: usize) -> bool {
         self.rows.get(id).is_some_and(|r| {
             if id == 0 || protected(&r.path) {
@@ -128,6 +175,10 @@ impl Index {
                 "请仅选择本地文件、已识别的工程缓存或连续图片。系统目录和版本库受保护。",
             ));
         }
+        self.plan_for_ids(ids, duplicates)
+    }
+
+    fn plan_for_ids(&self, ids: HashSet<usize>, duplicates: Option<&Matches>) -> io::Result<Plan> {
         let covered = |mut i: usize| {
             while i != 0 {
                 if ids.contains(&i) {
@@ -151,7 +202,7 @@ impl Index {
                 }
             }
         }
-        // A selected cache covers its children even if they were also chosen in another view.
+        // A selected directory covers its children even if chosen in another view.
         let mut targets: Vec<_> = ids
             .iter()
             .copied()
@@ -166,12 +217,17 @@ impl Plan {
     pub fn preview(&self, idx: &Index) -> Value {
         let mut bytes = 0;
         let mut count = 0;
-        let rows:Vec<_>=self.targets.iter().map(|&i| {
-            let r=&idx.rows[i];
-            bytes+=r.size;
-            count+=r.count;
-            json!({"path":r.path.to_string_lossy(),"size":r.size,"label":r.label,"count":r.count})
-        }).collect();
+        let rows: Vec<_> = self
+            .targets
+            .iter()
+            .map(|&i| {
+                let r = &idx.rows[i];
+                bytes += r.size;
+                count += r.count;
+                let label = r.label.or(r.dir.then_some("普通文件夹"));
+                json!({"path":r.path.to_string_lossy(),"size":r.size,"label":label,"count":r.count})
+            })
+            .collect();
         json!({"bytes":bytes,"count":count,"rows":rows})
     }
 
@@ -189,12 +245,14 @@ impl Plan {
             ))
         };
         let exe = std::env::current_exe()?;
+        let exe_full = exe.canonicalize()?;
         let mut pending = Vec::new();
         for &i in self.targets.iter().chain(&self.keep) {
             let p = &idx.rows[i].path;
             if !real_parents(p)
                 || exe.starts_with(p)
-                || (idx.rows[i].dir && !idx.project_present(i))
+                || (idx.rows[i].dir && exe_full.starts_with(p.canonicalize()?))
+                || (idx.rows[i].label.is_some() && !idx.project_present(i))
             {
                 return Err(changed(p));
             }
@@ -249,6 +307,82 @@ mod tests {
             assert!(idx.plan(&[file(i)], None).is_err());
         }
         assert!(idx.plan(&[], None).is_err());
+    }
+
+    #[test]
+    fn folder_preview_is_single_scoped_and_rechecked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("输出");
+        fs::create_dir_all(folder.join("子目录")).unwrap();
+        fs::write(folder.join("子目录/副本"), b"abc").unwrap();
+        let idx = scan(tmp.path());
+        for id in [0, idx.files[0], usize::MAX] {
+            assert!(idx.folder_plan(id, None).is_err());
+        }
+        assert!(!idx.selectable(1));
+        assert!(idx.folder_deletable(1));
+        let plan = idx.folder_plan(1, None).unwrap();
+        assert_eq!(plan.targets, [1]);
+        assert_eq!(plan.preview(&idx)["rows"][0]["label"], "普通文件夹");
+        assert_eq!(plan.preview(&idx)["bytes"], 3);
+        plan.verify(&idx).unwrap();
+        fs::write(folder.join("子目录/新文件"), b"abc").unwrap();
+        assert!(plan.verify(&idx).is_err());
+        let idx = scan(tmp.path());
+        let dup = idx.duplicates(1, |_, _, _| true).unwrap();
+        assert!(idx.folder_plan(1, Some(&dup)).is_err());
+    }
+
+    #[test]
+    fn folder_delete_cannot_cover_projects_or_bypass_cache_checks() {
+        let tmp = tempfile::tempdir().unwrap();
+        for path in [
+            "repo/inner/.git",
+            "web/node_modules",
+            "game/Assets",
+            "game/ProjectSettings",
+        ] {
+            fs::create_dir_all(tmp.path().join(path)).unwrap();
+        }
+        fs::write(tmp.path().join("web/package.json"), b"{}").unwrap();
+        fs::write(tmp.path().join("web/node_modules/x"), b"abc").unwrap();
+        let idx = scan(tmp.path());
+        assert!(idx.selectable(idx.caches[0]));
+        for id in 1..idx.rows.len() {
+            assert!(
+                idx.folder_plan(id, None).is_err(),
+                "{:?}",
+                idx.rows[id].path
+            );
+        }
+        for dir in [
+            r"C:\Users",
+            r"C:\Users\me",
+            r"C:\USERS\me\Desktop",
+            r"C:\Users\me\AppData\Local",
+        ] {
+            assert!(profile_root(Path::new(dir)));
+        }
+        assert!(!profile_root(Path::new(r"C:\Users\me\Desktop\新建文件夹")));
+    }
+
+    #[test]
+    fn folder_delete_requires_complete_scan_even_when_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nested = tmp.path().join("目录/空目录");
+        fs::create_dir_all(&nested).unwrap();
+        let idx = scan(tmp.path());
+        idx.folder_plan(2, None).unwrap().verify(&idx).unwrap();
+        let link = nested.join("link");
+        if let Err(e) = std::os::windows::fs::symlink_dir(tmp.path(), link) {
+            // Windows can require a separate privilege to create test symlinks.
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            return;
+        }
+        let idx = scan(tmp.path());
+        assert_eq!(idx.skipped, 1);
+        assert!(idx.folder_plan(1, None).is_err());
+        assert!(idx.folder_plan(2, None).is_err());
     }
 
     #[test]

@@ -1,9 +1,19 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-preference="system">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <script>
+    const systemDark = matchMedia("(prefers-color-scheme: dark)");
+    function applyTheme(preference) {
+      const root=document.documentElement.dataset;
+      root.preference=preference;
+      root.theme=preference==="system" ? (systemDark.matches?"dark":"light") : preference;
+    }
+    applyTheme(document.documentElement.dataset.preference);
+    systemDark.addEventListener("change",()=>applyTheme(document.documentElement.dataset.preference));
+  </script>
   <style>/*style*/</style>
 </head>
 <body>
@@ -32,6 +42,7 @@
     <div class="utilities">
       <button data-cmd="undo" data-icon="undo" hidden>撤销上次清理</button>
       <button data-cmd="bin" data-icon="trash">打开回收站</button>
+      <button data-cmd="settings" data-icon="settings">设置<span id="updateBadge" hidden>新版</span></button>
     </div>
   </aside>
   <main>
@@ -45,6 +56,12 @@
       <button data-cmd="basket" class="basket" data-icon="list" hidden>清理清单<span id="badge">0</span></button>
       <button data-cmd="pick" data-icon="add" class="primary" title="选择文件夹 (Ctrl+O)">选择文件夹</button>
     </header>
+    <section id="updateBanner" role="status" hidden>
+      <span data-icon="download"></span><strong id="newVersion"></strong>
+      <div class="spacer"></div>
+      <button data-cmd="settings">查看更新</button>
+      <button data-cmd="later" class="icon" data-icon="close" aria-label="稍后提醒"></button>
+    </section>
     <section id="welcome" class="empty">
       <div class="illustration"><i></i><i></i><i></i><i></i><i></i></div>
       <h1>看看空间都用在哪儿了</h1>
@@ -87,6 +104,34 @@
       </footer>
     </section>
   </main>
+  <div id="context" role="menu" aria-label="项目操作" hidden>
+    <strong id="contextName"></strong>
+    <button role="menuitem" data-menu="enter" data-icon="folder">进入文件夹</button>
+    <button role="menuitem" data-menu="reveal" data-icon="reveal">在资源管理器中定位</button>
+    <button role="menuitem" data-menu="copy" data-icon="copy">复制完整路径</button>
+    <button role="menuitem" data-menu="select" data-icon="list"><span></span></button>
+    <hr>
+    <button role="menuitem" data-menu="delete" data-icon="trash"><span></span></button>
+  </div>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <div class="line"><h2 id="settingsTitle">设置</h2>
+      <button data-cmd="dismiss" class="icon" data-icon="close" aria-label="关闭设置"></button>
+    </div>
+    <h3>外观</h3>
+    <div id="themes" role="radiogroup" aria-label="外观">
+      <label data-icon="monitor"><input type="radio" name="theme" value="system">默认（跟随系统）</label>
+      <label data-icon="sun"><input type="radio" name="theme" value="light">浅色</label>
+      <label data-icon="moon"><input type="radio" name="theme" value="dark">深色</label>
+    </div>
+    <p id="themeError" class="error" role="status"></p>
+    <h3>软件更新 <small>当前版本 v{{version}}</small></h3>
+    <p id="updateInfo" role="status">启动时自动检查新版本</p>
+    <p id="restartNote" hidden>更新后会自动重启，当前清单和撤销记录将清空。</p>
+    <div class="line">
+      <button data-cmd="updates" data-icon="refresh">检查更新</button>
+      <button data-cmd="install" class="primary" data-icon="download" hidden>一键更新</button>
+    </div>
+  </dialog>
   <dialog id="review">
     <div class="line">
       <h2 id="reviewTitle">清理清单</h2><div class="spacer"></div>

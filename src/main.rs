@@ -3,6 +3,7 @@
 mod clean;
 mod recycle;
 mod scan;
+mod update;
 mod view;
 
 use scan::{Index, Matches};
@@ -26,21 +27,44 @@ use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     platform::windows::IconExtWindows,
-    window::{Icon, WindowBuilder},
+    window::{Icon, Theme, WindowBuilder},
 };
 use view::{Query, Sizes};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-use wry::{DragDropEvent, WebContext, WebViewBuilder};
+use wry::{DragDropEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    fn native(self) -> Option<Theme> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(Theme::Light),
+            Self::Dark => Some(Theme::Dark),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Action {
     Ready,
+    Theme { theme: Appearance },
+    Updates,
+    Install,
     Pick,
     Scan { path: PathBuf },
     Check { min: u64 },
     Page(Query),
     Reveal { id: usize },
+    Folder { id: usize },
     Preview { picks: Vec<clean::Pick> },
     Commit,
     Discard,
@@ -52,6 +76,8 @@ enum Action {
 
 enum Msg {
     Input(Action),
+    Latest(Result<Option<update::Release>, String>),
+    Installed(Result<(), String>),
     Progress(Value),
     Scanned(io::Result<Index>),
     Checked(io::Result<Matches>),
@@ -132,6 +158,11 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let data =
         PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("找不到应用数据目录")?).join("Panji");
     fs::create_dir_all(&data)?;
+    let preference = data.join("theme.json");
+    let theme: Appearance = fs::read(&preference)
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or_default();
     let history = data.join("recent.json");
     let mut recent: Vec<PathBuf> = fs::read(&history)
         .ok()
@@ -144,16 +175,28 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let drag = ui.clone();
     let window = WindowBuilder::new()
         .with_title("盘迹  ·  工程空间分析")
+        .with_theme(theme.native())
         .with_inner_size(LogicalSize::new(1140., 760.))
         .with_min_inner_size(LogicalSize::new(815., 540.))
         .with_window_icon(Icon::from_resource(1, None).ok())
         .build(&events)?;
     let html = include_str!("index.html")
+        .replace(
+            "data-preference=\"system\"",
+            &format!("data-preference={}", json!(theme)),
+        )
+        .replace("{{version}}", env!("CARGO_PKG_VERSION"))
         .replace("/*style*/", include_str!("style.css"))
         .replace("/*app*/", include_str!("app.js"));
     let mut context = WebContext::new(Some(data.join("WebView")));
     let initial = std::cell::Cell::new(true);
     let web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_theme(wry::Theme::Auto)
+        .with_background_color(if window.theme() == Theme::Dark {
+            (18, 23, 31, 255)
+        } else {
+            (255, 255, 255, 255)
+        })
         .with_html(html)
         .with_navigation_handler(move |url| {
             (url == "about:blank" || url.starts_with("data:text/html")) && initial.replace(false)
@@ -180,6 +223,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let mut pending = None;
     let mut undo: Option<Sender<()>> = None;
     let mut moving = false;
+    let mut updating = false;
+    let mut checking_update = false;
+    let mut available: Option<update::Release> = None;
     let cancel = Arc::new(AtomicBool::new(false));
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -188,7 +234,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if moving {return;}
+                if moving || updating {return;}
                 cancel.store(true, Ordering::Relaxed);
                 *flow = ControlFlow::Exit;
                 return;
@@ -203,6 +249,55 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             let _ = ui.send_event(Msg::Input(Action::Scan { path }));
         };
         match msg {
+            Msg::Input(Action::Theme { theme }) => {
+                window.set_theme(theme.native());
+                if fs::write(&preference, json!(theme).to_string()).is_err() {
+                    send("preferenceError",json!("外观已切换，但无法保存到本机。"));
+                }
+            }
+            Msg::Input(Action::Updates) => {
+                if checking_update || updating {return;}
+                checking_update=true;
+                send("update",json!({"state":"checking"}));
+                let proxy=ui.clone();
+                thread::spawn(move || {
+                    let _=proxy.send_event(Msg::Latest(update::check()));
+                });
+            }
+            Msg::Latest(result) => {
+                checking_update=false;
+                match result {
+                    Ok(release) => {
+                        available=release;
+                        send("update",available.as_ref().map_or_else(
+                            || json!({"state":"current"}), |r| r.notice(None)));
+                    }
+                    Err(e) => {
+                        available=None;
+                        send("update",json!({"state":"error","error":e}));
+                    }
+                }
+            }
+            Msg::Input(Action::Install) => {
+                let Some(release)=available.clone() else {return;};
+                if checking_update || updating {return;}
+                if busy || pending.is_some() {
+                    send("update",release.notice(Some("请先完成当前任务，再更新。")));
+                    return;
+                }
+                updating=true;
+                send("update",json!({"state":"installing"}));
+                let proxy=ui.clone();
+                thread::spawn(move || {
+                    let _=proxy.send_event(Msg::Installed(release.install()));
+                });
+            }
+            Msg::Installed(Ok(())) => *flow=ControlFlow::Exit,
+            Msg::Installed(Err(e)) => {
+                updating=false;
+                if let Some(r)=&available {send("update",r.notice(Some(&e)));}
+            }
+            Msg::Input(_) if updating => (),
             Msg::Input(Action::Cancel) => cancel.store(true, Ordering::Relaxed),
             Msg::Input(Action::Ready) => {
                 send("recent", json!(recent));
@@ -216,9 +311,14 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Msg::Input(_) if busy => (),
-            Msg::Input(Action::Preview{picks})=>{
+            Msg::Input(task @ (Action::Preview{..} | Action::Folder{..}))=>{
                 pending=None;
-                match index.plan(&picks,duplicates.as_ref()) {
+                let plan=match task {
+                    Action::Preview{picks}=>index.plan(&picks,duplicates.as_ref()),
+                    Action::Folder{id}=>index.folder_plan(id,duplicates.as_ref()),
+                    _=>unreachable!(),
+                };
+                match plan {
                     Ok(plan)=>{
                         send("preview",plan.preview(&index));
                         pending=Some(plan);
