@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <style>/*style*/</style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" width="33" height="33" aria-hidden="true">
+        <rect x="1" y="1" width="62" height="62" rx="15" fill="#2358d6"/>
+        <rect x="13" y="13" width="17" height="38" rx="4" fill="white"/>
+        <rect x="34" y="13" width="17" height="22" rx="4" fill="#80f0d5"/>
+        <rect x="34" y="39" width="17" height="12" rx="4" fill="#a6c6ff"/>
+      </svg>盘迹
+    </div>
+    <nav>
+      <button data-mode="tree" data-icon="map">空间分布</button>
+      <button data-mode="files" data-icon="file">大文件</button>
+      <button data-mode="cache" data-icon="box">工程缓存<span id="cacheCount"></span></button>
+      <button data-mode="frames" data-icon="film">连续图片</button>
+      <button data-mode="dups" data-icon="layers">重复文件</button>
+    </nav>
+    <section id="history" hidden>
+      <div class="caption">最近扫描<button data-cmd="clear" title="仅清空本机路径记录">清空</button></div>
+      <div id="recent"></div>
+    </section>
+    <div class="spacer"></div>
+    <div id="drive" hidden></div>
+    <div class="utilities">
+      <button data-cmd="undo" data-icon="undo" hidden>撤销上次清理</button>
+      <button data-cmd="bin" data-icon="trash">打开回收站</button>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <button id="location" data-cmd="open" data-icon="folder" title="在资源管理器中打开扫描目录">
+        <span id="rootPath">尚未选择文件夹</span>
+      </button>
+      <button data-cmd="rootCopy" data-icon="copy" class="icon" title="复制目录路径" hidden></button>
+      <div class="spacer"></div>
+      <button data-cmd="refresh" data-icon="refresh" title="重新扫描当前目录 (F5)" hidden>刷新</button>
+      <button data-cmd="basket" class="basket" data-icon="list" hidden>清理清单<span id="badge">0</span></button>
+      <button data-cmd="pick" data-icon="add" class="primary" title="选择文件夹 (Ctrl+O)">选择文件夹</button>
+    </header>
+    <section id="welcome" class="empty">
+      <div class="illustration"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>看看空间都用在哪儿了</h1>
+      <p>拖入文件夹或选择磁盘。先查看占用，再勾选需要移入回收站的项目。</p>
+      <button data-cmd="pick" data-icon="folder" class="primary large">选择文件夹</button>
+      <form id="manual"><input id="manualPath" placeholder="或粘贴文件夹路径后按回车" aria-label="文件夹路径" required></form>
+    </section>
+    <section id="results" hidden>
+      <div class="summary">
+        <div id="metrics"></div>
+        <button data-cmd="notes" id="notice" hidden></button>
+      </div>
+      <div class="tools">
+        <div id="crumbs"></div>
+        <button data-cmd="ue" class="soft" hidden>勾选本页 UE 缓存</button>
+        <select id="min" aria-label="最小文件大小" hidden>
+          <option value="0">全部大小</option>
+          <option value="1">至少 1 MiB</option>
+          <option value="10">至少 10 MiB</option>
+          <option value="100">至少 100 MiB</option>
+          <option value="1024">至少 1 GiB</option>
+        </select>
+        <button data-cmd="check" class="primary" data-icon="compare" hidden>开始比对</button>
+        <label class="search" data-icon="search"><input id="search" type="search" placeholder="筛选当前目录" aria-label="筛选" title="Ctrl+F"></label>
+      </div>
+      <div id="hint" hidden></div>
+      <div id="map" hidden></div>
+      <div id="columns" class="row cols"></div>
+      <div id="rows"></div>
+      <div id="selection" hidden>
+        <strong id="estimate"></strong>
+        <div class="spacer"></div>
+        <button data-cmd="unselect">取消勾选</button>
+        <button data-cmd="quick" class="primary">预览清理</button>
+      </div>
+      <footer>
+        <span id="total"></span>
+        <div class="spacer"></div>
+        <span id="pagination"></span>
+      </footer>
+    </section>
+  </main>
+  <dialog id="review">
+    <div class="line">
+      <h2 id="reviewTitle">清理清单</h2><div class="spacer"></div>
+      <button data-cmd="listCopy" data-icon="copy" hidden>复制清单</button>
+      <button data-cmd="back" class="icon" data-icon="close" title="关闭"></button>
+    </div>
+    <p id="reviewInfo"></p>
+    <div id="reviewRows"></div>
+    <p id="reviewError" hidden></p>
+    <div id="confirmation" hidden>
+      <label><input type="checkbox" id="checked">我已核对路径并关闭相关工程，同意将以上项目移入回收站。</label>
+      <p>移入回收站不会立即释放空间。若系统提示永久删除，请选“取消”。</p>
+    </div>
+    <div class="line">
+      <button data-cmd="edit" class="soft" hidden>调整清单</button>
+      <div class="spacer"></div>
+      <button data-cmd="back">返回</button>
+      <button data-cmd="prepare" class="primary" hidden>核对范围</button>
+      <button data-cmd="commit" class="danger" data-icon="trash" disabled hidden>移入回收站</button>
+    </div>
+  </dialog>
+  <dialog id="outcome">
+    <h2 id="outcomeTitle"></h2>
+    <p id="outcomeInfo"></p>
+    <div class="line">
+      <button data-cmd="bin" data-icon="trash">打开回收站</button>
+      <button data-cmd="undo" data-icon="undo" hidden>撤销上次清理</button>
+      <button data-cmd="done" class="primary">知道了</button>
+    </div>
+  </dialog>
+  <dialog id="progress" aria-label="任务进度">
+    <h2 id="job"></h2>
+    <div id="jobPath"></div>
+    <progress></progress>
+    <div class="line"><span id="amount"></span><button data-cmd="cancel">取消</button></div>
+  </dialog>
+  <dialog id="notes">
+    <h2>未计入的项目</h2>
+    <p>扫描会跳过链接、脱机文件和无法读取的项目。这里显示前 12 条记录。</p>
+    <div id="issues"></div>
+    <button data-cmd="close" class="primary">知道了</button>
+  </dialog>
+  <div role="status" id="toast" hidden></div>
+  <div id="tip" hidden></div>
+  <script>/*app*/</script>
+</body>
+</html>

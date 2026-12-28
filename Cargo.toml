@@ -1,0 +1,27 @@
+[package]
+name = "panji"
+version = "1.1.0"
+edition = "2024"
+description = "盘迹 · Windows 工程目录空间分析工具"
+repository = "https://github.com/Jasonking-hub/panji"
+license = "MIT"
+
+[dependencies]
+blake3 = "1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.34"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Foundation"] }
+windows-core = "0.61"
+wry = { version = "0.53", default-features = false, features = ["drag-drop"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
